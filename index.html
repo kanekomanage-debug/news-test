@@ -1,0 +1,284 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { 
+  Newspaper, 
+  RefreshCw, 
+  ExternalLink, 
+  AlertCircle, 
+  Clock,
+  ChevronRight,
+  Menu,
+  X,
+  Globe,
+  TrendingUp,
+  Search
+} from 'lucide-react';
+
+// API 設定: apiKeyは実行時に環境によって自動的に挿入されます
+const apiKey = ""; 
+const modelName = "gemini-2.5-flash-preview-09-2025";
+
+const App = () => {
+  const [news, setNews] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [activeCategory, setActiveCategory] = useState('世界のニュース');
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+
+  const categories = [
+    '世界のニュース',
+    'テクノロジー',
+    '科学',
+    '健康',
+    'ビジネス',
+    'エンタメ',
+    'スポーツ'
+  ];
+
+  /**
+   * 指数バックオフを用いたフェッチ処理
+   */
+  const fetchWithRetry = async (url, options, maxRetries = 5) => {
+    const delays = [1000, 2000, 4000, 8000, 16000];
+    for (let i = 0; i < maxRetries; i++) {
+      try {
+        const response = await fetch(url, options);
+        if (response.ok) return await response.json();
+        
+        const errorData = await response.json().catch(() => ({}));
+        const status = response.status;
+
+        if (status === 401) {
+          throw new Error("認証エラー (401): APIキーが無効、またはプレビュー環境の準備ができていません。");
+        }
+        if (status === 400) {
+          throw new Error(`リクエストエラー (400): ${errorData.error?.message || '不明なエラー'}`);
+        }
+        if (status !== 429 && status < 500) {
+          throw new Error(`エラー (${status}): ${errorData.error?.message || '不明なエラーが発生しました'}`);
+        }
+      } catch (e) {
+        if (i === maxRetries - 1 || e.message.includes('401')) throw e;
+      }
+      await new Promise(res => setTimeout(res, delays[i]));
+    }
+  };
+
+  /**
+   * 最新ニュースの取得
+   */
+  const fetchLatestNews = useCallback(async (category) => {
+    setLoading(true);
+    setError(null);
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+
+    const systemPrompt = `あなたはプロのニュース編集者です。
+カテゴリ「${category}」に関する今日の最新ニュースを5〜8件、日本語で提供してください。
+Google検索ツールを使用して、今日（${new Date().toLocaleDateString('ja-JP')}）の正確な情報を取得してください。
+回答は必ず以下のJSON形式のみで行い、解説文などは含めないでください。
+
+{
+  "articles": [
+    {
+      "title": "ニュースの見出し",
+      "summary": "100文字程度の要約",
+      "source": "ニュース提供元名",
+      "url": "ニュースへのURL",
+      "publishedAt": "2026-02-11T15:00:00Z"
+    }
+  ]
+}`;
+
+    const payload = {
+      contents: [{ 
+        parts: [{ text: `カテゴリ「${category}」に関する今日の重要ニュースを教えてください。` }] 
+      }],
+      systemInstruction: { 
+        parts: [{ text: systemPrompt }] 
+      },
+      tools: [{ "google_search": {} }],
+      generationConfig: {
+        // responseMimeType と google_search の同時使用はエラーになるため削除
+      }
+    };
+
+    try {
+      const result = await fetchWithRetry(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const contentText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (contentText) {
+        // AIが Markdown形式 (```json ... ```) で出力した場合のパース処理
+        const jsonStr = contentText.replace(/```json/g, "").replace(/```/g, "").trim();
+        const parsed = JSON.parse(jsonStr);
+        setNews(parsed.articles || []);
+      } else {
+        throw new Error("AIから有効なデータが返されませんでした。");
+      }
+    } catch (err) {
+      console.error(err);
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchLatestNews(activeCategory);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [activeCategory, fetchLatestNews]);
+
+  const handleRefresh = () => {
+    fetchLatestNews(activeCategory);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans leading-relaxed">
+      {/* ナビゲーション */}
+      <nav className="sticky top-0 z-50 bg-white border-b border-slate-200 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between h-16 items-center">
+            <div className="flex items-center gap-2">
+              <div className="bg-blue-600 p-2 rounded-xl text-white">
+                <Newspaper size={24} />
+              </div>
+              <span className="text-xl font-bold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-blue-600 to-indigo-600">
+                経済ニュース・パルス
+              </span>
+            </div>
+
+            <div className="hidden md:flex items-center space-x-2">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => setActiveCategory(cat)}
+                  className={`px-4 py-2 rounded-full text-xs font-bold transition-all duration-200 ${
+                    activeCategory === cat
+                      ? 'bg-blue-600 text-white shadow-md'
+                      : 'text-slate-500 hover:text-blue-600 hover:bg-blue-50'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+              <button 
+                onClick={handleRefresh}
+                disabled={loading}
+                className="ml-4 p-2 text-slate-400 hover:text-blue-600 transition-colors disabled:opacity-30"
+              >
+                <RefreshCw size={20} className={loading ? 'animate-spin' : ''} />
+              </button>
+            </div>
+
+            <div className="md:hidden flex items-center gap-2">
+              <button onClick={handleRefresh} disabled={loading} className="p-2 text-slate-500">
+                <RefreshCw size={20} className={loading ? 'animate-spin' : ''} />
+              </button>
+              <button onClick={() => setIsMenuOpen(!isMenuOpen)} className="p-2 rounded-md text-slate-600">
+                {isMenuOpen ? <X size={24} /> : <Menu size={24} />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {isMenuOpen && (
+          <div className="md:hidden bg-white border-b border-slate-200 px-4 pt-2 pb-6 space-y-1 shadow-inner text-center">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => { setActiveCategory(cat); setIsMenuOpen(false); }}
+                className={`block w-full px-4 py-3 rounded-xl text-sm font-bold ${
+                  activeCategory === cat ? 'bg-blue-50 text-blue-600' : 'text-slate-600'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
+      </nav>
+
+      <header className="bg-white border-b border-slate-100 py-12">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+          <h1 className="text-4xl md:text-5xl font-extrabold text-slate-900 mb-4 leading-tight">
+            <span className="text-blue-600">{activeCategory}</span> の最新トレンド
+          </h1>
+          <p className="text-slate-500 max-w-2xl mx-auto text-base md:text-lg">
+            Google検索と連携し、最新情報を抽出・要約して表示します。
+          </p>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        {error && (
+          <div className="mb-10 p-6 bg-red-50 border border-red-200 rounded-3xl flex items-start gap-4 text-red-700 shadow-sm animate-in fade-in slide-in-from-top-4 duration-500">
+            <AlertCircle size={24} className="shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="font-bold text-lg mb-1">エラーが発生しました</p>
+              <p className="text-sm opacity-90 leading-relaxed mb-4">{error}</p>
+              <button onClick={handleRefresh} className="px-6 py-2 bg-red-600 text-white text-xs font-bold rounded-full hover:bg-red-700 transition shadow-sm active:scale-95">
+                再読み込みを試す
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loading && news.length === 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+            {[...Array(6)].map((_, i) => (
+              <div key={i} className="animate-pulse bg-white rounded-3xl p-7 shadow-sm border border-slate-100">
+                <div className="h-3 bg-slate-100 rounded-full w-1/4 mb-5"></div>
+                <div className="h-6 bg-slate-100 rounded-full w-5/6 mb-4"></div>
+                <div className="h-4 bg-slate-100 rounded-full w-full mb-2"></div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+            {news.map((article, idx) => (
+              <article key={idx} className="group bg-white rounded-3xl p-7 shadow-sm hover:shadow-xl transition-all duration-300 border border-slate-100 flex flex-col">
+                <div className="flex items-center gap-3 mb-5">
+                  <span className="px-2.5 py-1 bg-blue-50 text-blue-600 text-[10px] font-bold rounded-lg uppercase tracking-wider">
+                    {article.source}
+                  </span>
+                  <span className="flex items-center text-[10px] text-slate-400 gap-1 ml-auto font-medium">
+                    <Clock size={12} />
+                    {new Date(article.publishedAt).toLocaleDateString('ja-JP')}
+                  </span>
+                </div>
+                <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-600 transition-colors line-clamp-2 mb-4 leading-snug">
+                  {article.title}
+                </h3>
+                <p className="text-slate-500 text-sm mb-8 line-clamp-3 leading-relaxed flex-grow">
+                  {article.summary}
+                </p>
+                <div className="mt-auto pt-5 border-t border-slate-50 flex items-center justify-between">
+                  <a href={article.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-700">
+                    詳細を確認 <ExternalLink size={14} />
+                  </a>
+                  <ChevronRight size={18} className="text-slate-200 group-hover:translate-x-1 transition-all" />
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </main>
+
+      <footer className="bg-slate-900 text-slate-400 py-12 mt-12 text-center">
+        <div className="flex justify-center items-center gap-2 mb-6 text-white font-bold">
+          <Newspaper size={24} className="text-blue-500" /> 経済ニュース・パルス
+        </div>
+        <div className="text-[10px] tracking-widest opacity-50 border-t border-slate-800 pt-8">
+          © {new Date().getFullYear()} AI NEWS AGGREGATOR. POWERED BY GOOGLE SEARCH & GEMINI 2.5.
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+export default App;
